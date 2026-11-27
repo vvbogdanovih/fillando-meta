@@ -2,8 +2,13 @@
 # Each keeps its own git remote and history; never committed here.
 /repos/
 
-# Claude Code per-user local settings
-.claude/
+# Scratch space for temporary files (exports, dumps, one-off scripts); never committed
+/tmp/
+
+# Claude Code per-user local settings; project skills in .claude/skills/ are committed
+/.claude/*
+!/.claude/skills/
+node_modules/
 
 # Environment files — never commit secrets
 /.env
@@ -18,4 +23,3 @@ desktop.ini
 .idea/
 *.swp
 *.swo
-/tmp/

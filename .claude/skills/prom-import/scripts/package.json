@@ -1,0 +1,9 @@
+{
+  "name": "prom-import-scripts",
+  "private": true,
+  "description": "WebP conversion for the prom-import skill (sharp, q80 — same as fillando-be upload.service.ts)",
+  "type": "commonjs",
+  "dependencies": {
+    "sharp": "0.34.5"
+  }
+}

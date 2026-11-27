@@ -26,6 +26,7 @@ fillando-meta/                ← мета-репо (цей git)
 ├── CONTRIBUTING.md           ← онбординг + як ми працюємо
 ├── .editorconfig             ← спільні правила форматування
 ├── .gitignore                ← ігнорить /repos/, .env
+├── .claude/skills/           ← скіли проєкту (prom-import — підготовка товарів із Prom у tmp/)
 ├── repos.manifest            ← канонічний список child repos (url + branch)
 ├── docs/
 │   ├── README.md             ← індекс документації
@@ -52,6 +53,7 @@ fillando-meta/                ← мета-репо (цей git)
 │   ├── export-plan-pdf.py    ← генератор docs/reports/fillando-implementation-plan.pdf
 │   ├── export-release-day-pdf.py ← генератор docs/reports/fillando-release-day.pdf (з рунбука релізу)
 │   └── pdf-requirements.txt  ← залежності генератора PDF (venv)
+├── tmp/                      ← [gitignored] тимчасові файли (дампи, експорти, чернетки)
 └── repos/                    ← [gitignored] child repos
     ├── fillando-be/          ← backend repo
     └── fillando-fe/          ← frontend repo
