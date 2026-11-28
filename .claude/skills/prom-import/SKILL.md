@@ -1,6 +1,6 @@
 ---
 name: prom-import
-description: Підготовка товарів із Prom (магазин NicePrice / npshop) до вивантаження у Fillando. Використовувати, коли власник дає список позицій (назва, артикул npshop, Prom ID) і просить «стягнути з прому», «виставити ці товари», «підготувати партію» чи «опрацювати по них» — назва, опис, характеристики й фото збираються в tmp/products/<Партія>/ у форматі, близькому до CreateProductDto бекенду. Саме вивантаження в API Fillando скіл поки не робить.
+description: Підготовка товарів із Prom (магазин NicePrice / npshop) до вивантаження у Fillando. Використовувати, коли власник дає список позицій (назва, артикул npshop, Prom ID) і просить «стягнути з прому», «виставити ці товари», «підготувати партію» чи «опрацювати по них» — назва, опис, характеристики й фото збираються в tmp/products/<Партія>/ і вивантажуються у Fillando чернетками через API каталогу v2 (`upload_fillando.py`).
 ---
 
 # Prom → Fillando: підготовка партії товарів
@@ -143,6 +143,41 @@ python3 -I $S/build_single.py tmp/products/_raw/<Партія> tmp/products/<П�
 Таблиця: товар, варіанти, ціна, кількість фото, статус. Окремо — що треба вирішити:
 розбіжності артикулів, помилки даних Prom, бідні характеристики, категорія.
 
+### 9. Характеристики й вивантаження у Fillando
+
+Передумова: товарні категорії вже є у Fillando (їх створює власник руками).
+
+1. **Блок `fillando` у кожному `product.json`** — категорія (slug), вісь варіантів (назва
+   характеристики або `null`) і значення за **назвами** характеристик і варіантів списку, як в
+   адмінці. Значення беруться лише з перевіреного опису (`[M]/[F]/[E]`) або з рішення власника;
+   чого немає — не заповнюй (обов'язкові без даних — питання власнику).
+2. **Офлайн-перевірка** проти категорій з дампу (`yarn db:pull-prod` у fillando-be, експорт
+   `db.categories` у JSON):
+   `python3 -I $S/upload_fillando.py --categories-json <cats.json> --dry-run all`
+3. **Локальний прогін:** бекенд fillando-be (`dev`) на копії проду, адмінка на `localhost:9000`.
+   Логін — `tmp/.fillando-admin.env` (`FILLANDO_EMAIL=…`, `FILLANDO_PASSWORD=…`), створює власник;
+   значення не читай і не виводь. Адмін Fillando входить через Google (пароля в базі немає), тому:
+   локально акаунт з паролем реєструється через `POST /auth/register` на локальному бекенді й
+   отримує `role: "ADMIN"` у локальній Mongo; для проду замість пароля — рядок
+   `FILLANDO_COOKIE=<заголовок Cookie з браузера, де власник увійшов в адмінку>`.
+   Локальний бекенд пише фото в тестовий бакет `fillando-test`, тож на проді скрипт вантажить їх заново.
+   Прод-API — `https://api.fillando.com` (не `fillando.com/api`, там 404). Перед ним Cloudflare, який
+   відхиляє стандартний User-Agent `Python-urllib` (помилка 1010) — скрипт шле власний `fillando-prom-import/1.0`.
+   Публікація: `POST /categories/:id/admin/publication` `{action:"publish", expected_revision}` — спершу
+   групи згори вниз, потім товарні категорії; разом з категорією публікуються всі її готові SKU.
+   `python3 -I $S/upload_fillando.py --base http://localhost:<порт бекенду> all`
+   Власник дивиться товари в локальній адмінці.
+4. **Прод** після «ок» власника: `--base https://api.fillando.com`. Потім власник робить дамп,
+   звір: кількість товарів і SKU, усі `draft`, характеристики, `prom_id`, фото.
+
+Скрипт: розв'язує назви в ключі `a_…` / option id `o_…` з `GET /categories/:id/admin/configuration`
+і зупиняється до першого запису, якщо щось не знайдено; фото — `/upload/presign` → `PUT` у S3 →
+`/upload/confirm`, кеш URL у `tmp/products/_upload/images.json` (перевикористовується лише в тому
+самому сховищі); товар — `POST /products/admin/typed-drafts` з `Idempotency-Key` і глобальним
+`expected_revision`, строго послідовно; стан `tmp/products/_upload/<host>.json` + пошук за назвою
+в категорії — повторний запуск не дублює. Товари створюються чернетками (у неопублікованій
+категорії інакше й не можна); публікує власник.
+
 ## Формат `product.json`
 
 ```json
@@ -166,21 +201,27 @@ python3 -I $S/build_single.py tmp/products/_raw/<Партія> tmp/products/<П�
         "description_html": "…", "attributes": [], "image_urls": []
       }
     }
-  ]
+  ],
+  "fillando": {
+    "category": "avr",
+    "axis": "Номінальний струм",
+    "values": { "Виробник": "TOMZN", "Кількість полюсів": "2P", "Час перемикання, не більше": 8 }
+  }
 }
 ```
 
-Відповідність `CreateProductDto` (`repos/fillando-be/src/modules/product/dto/create-product.dto.ts`):
+Відповідність `POST /products/admin/typed-drafts` (`repos/fillando-be/src/modules/product/typed-product.ts`):
 
 | Поле JSON | API | Примітка |
 |---|---|---|
-| `name` | `name` | |
-| `category`, `vendor` | `category_id`, `vendor_id` | у JSON назва, ObjectId підставляється при вивантаженні |
-| `description_html` | `description.html` | `description.json` (Quill delta) будується при вивантаженні |
-| `attributes[].l/v` | `attributes[].l/v` | `l` має збігатися з характеристиками категорії, інакше фільтри їх не побачать |
-| `variant_type` | `variant_type` | лише для товарів із варіантами |
-| `variants[].images` | `variants[].images` | локальні шляхи → S3 URL при вивантаженні |
-| `variants[].source` | — | довідка, при вивантаженні ігнорується |
+| `name` | `name` | вісь дописується до назви SKU: `… — 63 А` |
+| `fillando.category`, `vendor` | `category_id`, `vendor_id` | id за slug / назвою постачальника |
+| `description.html` файлу | `description.html` | `description.json` — простий Quill delta з тексту |
+| `fillando.values` | `attributes_v2[{k,v}]` | число — число, список — option id, кілька значень — повтор `{k,v}` |
+| `fillando.axis` + `variants[].v_value` | `variant_axis {key}` + `variants[].variant_value` | число без одиниці; одиниця має збігатися з категорією |
+| `variants[].price/vendor_product_sku/prom_id` | ті самі | `stock` завжди 0; ціну й залишок далі веде синхронізація Prom |
+| `variants[].images` | `variants[].images` | локальні шляхи → S3 URL |
+| `attributes`, `variant_type`, `category`, `source` | — | старий формат і довідка, у вивантаження не йдуть |
 
 ## Рішення власника
 
@@ -223,10 +264,9 @@ python3 -I $S/build_single.py tmp/products/_raw/<Партія> tmp/products/<П�
 
 ## Ще не зроблено (наступні покращення)
 
-- Вивантаження у Fillando через каталог v2 (legacy `POST /products` у проді вимкнено,
-  503 `CATALOG_LEGACY_WRITES_DISABLED`): `POST /products/admin/typed-drafts`, фото через
-  `/upload/presign` → S3 → `/upload/confirm`, категорії й визначення характеристик через
-  `/categories/...`. Спершу TD у `docs/designs/` і план/dry-run, потім apply з idempotency keys.
+- Вага SKU: `variants[].weight_g` (г, з пакуванням) у product.json, якщо власник її дав; без неї фід Merchant показує попередження «Не заповнена вага». Вже створеним товарам вага ставиться через `PATCH /products/:id/admin/typed-draft` (повне тіло з `details.token`).
 - `build_grouped.py` для товарів із варіантами.
-- Витягання характеристик (S, струм, хімія, інтерфейси) з назв і описів, коли на Prom їх мало,
-  та зіставлення з визначеннями характеристик категорії у Fillando.
+- Значення блоку `fillando` поки складаються вручну з перевірених описів; можна генерувати
+  чернетку з таблиці «Технічні характеристики» опису.
+- Підводний камінь: «RS485/CAN» у тексті опису плат BMS часто стоїть у переліку **опцій окремих
+  модифікацій** — це не інтерфейс конкретного товару. Читай речення повністю, а не шукай слово.
