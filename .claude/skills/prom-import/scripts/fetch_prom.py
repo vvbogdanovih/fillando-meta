@@ -71,6 +71,9 @@ def main():
                 "currency": p.get("currency"),
                 "presence": p.get("presence"),
                 "prom_status": p.get("status"),
+                # where the seller keeps it on Prom: a hint for the Fillando category, never the answer
+                "prom_category": p.get("category"),
+                "prom_group": p.get("group"),
                 "image_urls": [im["url"] for im in p.get("images") or []],
             })
             rec["status"] = "ok" if rec["sku"] == sku else "sku_differs"

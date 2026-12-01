@@ -1,9 +1,13 @@
 """Upload prepared products (tmp/products/<Партія>/<товар>/product.json) to Fillando as catalog-v2 drafts.
 
-    python3 -I upload_fillando.py --base http://localhost:3000 --dry-run all
-    python3 -I upload_fillando.py --base http://localhost:3000 tmp/products/BMS/JK-B2A8S
-    python3 -I upload_fillando.py --base https://api.fillando.com all
-    python3 -I upload_fillando.py --categories-json cats.json --dry-run all   # offline check, no server
+    python3 -I upload_fillando.py --base https://api.fillando.com --dry-run tmp/products/BMS   # read-only check
+    python3 -I upload_fillando.py --base https://api.fillando.com tmp/products/BMS             # create the drafts
+    python3 -I upload_fillando.py --base http://localhost:9001 tmp/products/BMS/JK-B2A8S       # one product
+    python3 -I upload_fillando.py --categories-json cats.json --dry-run all                    # offline, no server
+
+A folder argument is a product folder, a batch folder (all its products) or «all». `--dry-run` with `--base`
+only reads: it resolves every value against the live category configuration, finds the supplier and tells which
+products already exist — nothing is created and no photo is uploaded.
 
 Each product.json needs a `fillando` block: {"category": "<slug>", "axis": "<label>"|null,
 "values": {"<characteristic label>": value | [values]}}. Labels and list options are resolved
@@ -13,185 +17,13 @@ FILLANDO_PASSWORD) — never printed. State per host in tmp/products/_upload/<ho
 re-run skip what is already created; a product found by name in its category is skipped too.
 Writes are sequential: every create sends the catalog-wide `expected_revision`.
 """
-import argparse, glob, hashlib, html as htmllib, http.cookiejar, json, os, re, secrets, sys, uuid
-import urllib.error, urllib.parse, urllib.request
+import argparse, glob, hashlib, html as htmllib, json, os, re, secrets, sys, uuid
+import urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
-PRODUCTS = os.path.join(ROOT, 'tmp', 'products')
-UPLOAD_DIR = os.path.join(PRODUCTS, '_upload')
-CREDENTIALS = os.path.join(ROOT, 'tmp', '.fillando-admin.env')
-# Cloudflare in front of api.fillando.com rejects the default `Python-urllib` agent (error 1010).
-USER_AGENT = 'fillando-prom-import/1.0'
-
-
-class ApiError(Exception):
-    pass
-
-
-class Client:
-    def __init__(self, base):
-        self.base = base.rstrip('/')
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-
-    def call(self, method, path, body=None, headers=None, retry=True):
-        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-        req = urllib.request.Request(self.base + path, data=data, method=method,
-                                     headers={'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': USER_AGENT,
-                                              **(headers or {})})
-        try:
-            with self.opener.open(req, timeout=60) as res:
-                raw = res.read()
-                return json.loads(raw) if raw else None
-        except urllib.error.HTTPError as e:
-            if e.code == 401 and retry and path not in ('/auth/login', '/auth/refresh'):
-                self.call('POST', '/auth/refresh', retry=False)
-                self.save_cookie()
-                return self.call(method, path, body, headers, retry=False)
-            text = e.read().decode('utf-8', 'replace')
-            try:
-                payload = json.loads(text)
-            except ValueError:
-                payload = text[:500]
-            raise ApiError(f'{method} {path} → {e.code}: {json.dumps(payload, ensure_ascii=False)[:1500]}')
-
-    def save_cookie(self):
-        """The refresh token is single-use: keep the rotated pair in the credentials file for the next run."""
-        if not getattr(self, 'cookie_login', False):
-            return
-        jar = next(h for h in self.opener.handlers if isinstance(h, urllib.request.HTTPCookieProcessor)).cookiejar
-        value = '; '.join(f'{c.name}={c.value}' for c in jar)
-        lines = open(CREDENTIALS, encoding='utf-8').read().splitlines()
-        lines = [f'FILLANDO_COOKIE={value}' if l.startswith('FILLANDO_COOKIE=') else l for l in lines]
-        with open(CREDENTIALS, 'w', encoding='utf-8') as fh:
-            fh.write('\n'.join(lines) + '\n')
-
-    def login(self):
-        env = {}
-        if not os.path.exists(CREDENTIALS):
-            sys.exit(f'Немає {CREDENTIALS}: створіть файл з рядками FILLANDO_EMAIL=… і FILLANDO_PASSWORD=…')
-        for line in open(CREDENTIALS, encoding='utf-8'):
-            if '=' in line and not line.lstrip().startswith('#'):
-                k, v = line.split('=', 1)
-                env[k.strip()] = v.strip().strip('"').strip("'")
-        cookie = env.get('FILLANDO_COOKIE')
-        if cookie:  # an admin signed in with Google: the Cookie header copied from the browser
-            self.cookie_login = True
-            host = urllib.parse.urlparse(self.base).hostname
-            jar = next(h for h in self.opener.handlers if isinstance(h, urllib.request.HTTPCookieProcessor)).cookiejar
-            for part in cookie.split(';'):
-                if '=' in part:
-                    name, value = part.strip().split('=', 1)
-                    jar.set_cookie(http.cookiejar.Cookie(0, name, value, None, False, host, False, False, '/', True,
-                                                         False, None, False, None, None, {}))
-            me = self.call('GET', '/auth/me')
-            role = ((me or {}).get('user') or {}).get('role')
-            if role != 'ADMIN':
-                sys.exit(f'Cookie не дає прав адміністратора (role={role})')
-            return
-        if not env.get('FILLANDO_EMAIL') or not env.get('FILLANDO_PASSWORD'):
-            sys.exit('У файлі логіну немає FILLANDO_EMAIL або FILLANDO_PASSWORD')
-        user = self.call('POST', '/auth/login', {'email': env['FILLANDO_EMAIL'], 'password': env['FILLANDO_PASSWORD']})
-        role = (user or {}).get('user', {}).get('role')
-        if role and role != 'ADMIN':
-            sys.exit(f'Акаунт не адміністратор (role={role})')
-
-
-# ---------- categories and values ----------
-
-def categories_online(client):
-    """slug → {id, definitions} from the admin tree + each category's configuration."""
-    by_slug, cursor = {}, None
-    while True:
-        q = '?limit=1000' + (f'&cursor={urllib.parse.quote(cursor)}' if cursor else '')
-        page = client.call('GET', '/categories/admin/tree' + q)
-        for item in page['items']:
-            by_slug[item['slug']] = {'id': item['_id'], 'kind': item['kind'], 'definitions': None}
-        cursor = page.get('next_cursor')
-        if not cursor:
-            return by_slug
-
-
-def configuration(client, cats, slug):
-    cat = cats[slug]
-    conf = client.call('GET', f'/categories/{cat["id"]}/admin/configuration')
-    cat['definitions'] = conf['definitions']
-    return conf['revision']
-
-
-def categories_offline(path):
-    return {c['slug']: {'id': c['_id'], 'kind': c['kind'], 'definitions': c.get('attribute_definitions') or []}
-            for c in json.load(open(path))}
-
-
-def axis_number(text, unit):
-    m = re.fullmatch(r'\s*(\d+(?:[.,]\d+)?)\s*(.*?)\s*', str(text))
-    if not m or (unit and m.group(2) != unit):
-        raise ValueError(f'значення осі «{text}» не є числом з одиницею «{unit}»')
-    n = float(m.group(1).replace(',', '.'))
-    return int(n) if n.is_integer() else n
-
-
-def typed_value(d, value):
-    label = d['label']
-    if d['value_type'] == 'enum':
-        options = {o['label']: o['id'] for o in d['options']}
-        if value not in options:
-            raise ValueError(f'«{label}»: варіанта «{value}» немає в категорії (є: {", ".join(options)})')
-        return options[value]
-    if d['value_type'] == 'number':
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f'«{label}»: потрібне число, а не {value!r}')
-        return value
-    if d['value_type'] == 'boolean':
-        if not isinstance(value, bool):
-            raise ValueError(f'«{label}»: потрібно true/false, а не {value!r}')
-        return value
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f'«{label}»: потрібен непорожній текст')
-    return value.strip()
-
-
-def resolve(product, cat):
-    """product.json → (attributes_v2, variant_axis, [variant_value]) with the category's keys."""
-    spec = product['fillando']
-    defs = {d['label']: d for d in cat['definitions']}
-    axis = None
-    if spec.get('axis'):
-        axis = defs.get(spec['axis'])
-        if not axis:
-            raise ValueError(f'осі «{spec["axis"]}» немає в категорії')
-        if not axis['is_required'] or axis['multiple'] or axis['value_type'] not in ('number', 'enum', 'boolean'):
-            raise ValueError(f'«{axis["label"]}» не може бути віссю варіантів')
-    attrs = []
-    for label, value in spec['values'].items():
-        d = defs.get(label)
-        if not d:
-            raise ValueError(f'характеристики «{label}» немає в категорії (є: {", ".join(defs)})')
-        if axis and d['key'] == axis['key']:
-            raise ValueError(f'«{label}» — вісь, її значення задають варіанти')
-        values = value if isinstance(value, list) else [value]
-        if len(values) > 1 and not d['multiple']:
-            raise ValueError(f'«{label}» приймає одне значення')
-        attrs += [{'k': d['key'], 'v': typed_value(d, v)} for v in values]
-    have = {a['k'] for a in attrs}
-    missing = [d['label'] for d in cat['definitions']
-               if d['is_required'] and d['key'] not in have and not (axis and d['key'] == axis['key'])]
-    if missing:
-        raise ValueError(f'не заповнені обов’язкові: {", ".join(missing)}')
-    if axis:
-        variant_values = []
-        for v in product['variants']:
-            if axis['value_type'] == 'number':
-                variant_values.append(axis_number(v['v_value'], axis.get('unit')))
-            else:
-                variant_values.append(typed_value(axis, v['v_value']))
-        if len(set(map(str, variant_values))) != len(variant_values):
-            raise ValueError('значення осі повторюються')
-    else:
-        if len(product['variants']) != 1:
-            raise ValueError('без осі має бути рівно один варіант')
-        variant_values = [None]
-    return attrs, ({'key': axis['key']} if axis else None), variant_values
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # `-I` leaves the script folder off sys.path
+from fillando_api import (PRODUCTS, UPLOAD_DIR, ApiError, Client, categories_offline, categories_online,
+                          configuration, resolve)
 
 
 def quill_delta(html):
@@ -240,12 +72,18 @@ class Images:
                 todo.append((f, rel, sha))
         if todo:
             slots = self.presign(secrets.token_hex(12), len(todo))
-            for (f, rel, sha), slot in zip(todo, slots):
+
+            def put(pair):
+                (f, rel, sha), slot = pair
                 req = urllib.request.Request(slot['uploadUrl'], data=open(f, 'rb').read(), method='PUT',
                                              headers={'Content-Type': 'image/webp'})
                 with urllib.request.urlopen(req, timeout=120) as res:
                     if res.status not in (200, 204):
                         raise ApiError(f'S3 PUT {rel} → {res.status}')
+
+            # the PUTs go straight to the storage and do not touch the catalogue revision: safe in parallel
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(put, zip(todo, slots)))
             res = self.client.call('POST', '/upload/confirm', {'keys': [s['key'] for s in slots]})
             if res.get('failed'):
                 raise ApiError(f'confirm failed: {res["failed"]}')
@@ -262,7 +100,24 @@ def product_dirs(args):
     if args == ['all']:
         return sorted(os.path.dirname(p) for p in glob.glob(os.path.join(PRODUCTS, '*', '*', 'product.json'))
                       if not os.path.relpath(p, PRODUCTS).startswith('_'))
-    return [os.path.abspath(a.rstrip('/')) for a in args]
+    out = []
+    for a in args:
+        d = os.path.abspath(a.rstrip('/'))
+        if os.path.exists(os.path.join(d, 'product.json')):
+            out.append(d)
+        else:  # a batch folder
+            found = sorted(os.path.dirname(p) for p in glob.glob(os.path.join(glob.escape(d), '*', 'product.json')))
+            if not found:
+                sys.exit(f'{a}: тут немає ні product.json, ні тек товарів')
+            out += found
+    return out
+
+
+def existing(client, cat, name):
+    """The id of a product with exactly this name in the category, or None."""
+    found = client.call('GET', f'/products/admin/typed-drafts?category_id={cat["id"]}&q='
+                        + urllib.parse.quote(name[:100]))
+    return next((i['id'] for i in found['items'] if i['name'] == name), None)
 
 
 def main():
@@ -291,6 +146,8 @@ def main():
         rel = os.path.relpath(d, PRODUCTS)
         p = json.load(open(os.path.join(d, 'product.json')))
         slug = p.get('fillando', {}).get('category')
+        if not slug:
+            sys.exit(f'{rel}: немає блоку fillando — спершу batch_table.py apply')
         if slug not in cats:
             sys.exit(f'{rel}: категорії «{slug}» немає')
         if cats[slug]['definitions'] is None:
@@ -304,7 +161,10 @@ def main():
             for f in group:
                 if not os.path.exists(f):
                     sys.exit(f'{rel}: немає фото {f}')
-        html = open(os.path.join(d, 'description.html'), encoding='utf-8').read().strip()
+        desc = os.path.join(d, 'description.html')
+        if not os.path.exists(desc) or not open(desc, encoding='utf-8').read().strip():
+            sys.exit(f'{rel}: немає перевіреного опису description.html')
+        html = open(desc, encoding='utf-8').read().strip()
         plans.append(dict(rel=rel, product=p, slug=slug, attrs=attrs, axis=axis, values=values, images=images, html=html))
 
     defs_label = {}
@@ -323,7 +183,12 @@ def main():
             print(f"    SKU {v['vendor_product_sku']} prom {v['prom_id']} ціна {v['price']}"
                   + (f" вісь {val}" if pl['axis'] else '') + f" фото {len(imgs)}")
     print(f'\n{len(plans)} товарів, {sum(len(p["values"]) for p in plans)} SKU — значення розв’язано')
-    if a.dry_run:
+    no_weight = [f'{pl["rel"]} ({v["vendor_product_sku"]})' for pl in plans for v in pl['product']['variants']
+                 if not v.get('weight_g')]
+    if no_weight:
+        print(f'Без ваги {len(no_weight)} SKU (фід Merchant попередить «Не заповнена вага»): ' + ', '.join(no_weight[:8])
+              + (' …' if len(no_weight) > 8 else ''))
+    if not client:
         return
 
     host = urllib.parse.urlparse(a.base).netloc.replace(':', '_')
@@ -332,6 +197,20 @@ def main():
     vendors = client.call('GET', '/vendors')
     vendors = vendors if isinstance(vendors, list) else vendors.get('items', vendors.get('data', []))
     vendor_ids = {v['name'].lower(): v['_id'] for v in vendors}
+    unknown = sorted({pl['product']['vendor'] for pl in plans if pl['product']['vendor'].lower() not in vendor_ids})
+    if unknown:
+        sys.exit('Немає постачальника на сайті: ' + ', '.join(unknown))
+    if a.dry_run:  # read-only: what a real run would do
+        create = 0
+        for pl in plans:
+            cat = cats[pl['slug']]
+            there = state.get(pl['rel']) or existing(client, cat, pl['product']['name'])
+            create += not there
+            status = f'уже є ({there})' if there else \
+                ('буде створено чернеткою' + ('' if cat['status'] == 'active' else ' у неопублікованій категорії'))
+            print(f'  {pl["rel"]}: {status}')
+        print(f'Перевірка без запису: буде створено {create}, уже є {len(plans) - create}. Нічого не записано.')
+        return
     images = Images(client)
 
     for pl in plans:
@@ -340,16 +219,14 @@ def main():
             print(f'= {rel}: уже створено ({state[rel]})')
             continue
         cat = cats[pl['slug']]
-        found = client.call('GET', f'/products/admin/typed-drafts?category_id={cat["id"]}&q='
-                            + urllib.parse.quote(p['name'][:100]))
-        same = [i for i in found['items'] if i['name'] == p['name']]
+        same = existing(client, cat, p['name'])
         if same:
-            state[rel] = same[0]['id']
-            print(f'= {rel}: товар з такою назвою вже є ({same[0]["id"]}), пропускаю')
+            state[rel] = same
+            os.makedirs(UPLOAD_DIR, exist_ok=True)
+            json.dump(state, open(state_path, 'w'), ensure_ascii=False, indent=1)
+            print(f'= {rel}: товар з такою назвою вже є ({same}), пропускаю')
             continue
-        vendor = vendor_ids.get(p['vendor'].lower())
-        if not vendor:
-            sys.exit(f'Постачальника «{p["vendor"]}» немає')
+        vendor = vendor_ids[p['vendor'].lower()]
         variants = []
         for v, val, imgs in zip(p['variants'], pl['values'], pl['images']):
             variants.append({'variant_value': val, 'price': float(v['price']), 'stock': 0,
