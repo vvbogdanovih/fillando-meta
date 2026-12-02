@@ -227,10 +227,17 @@ def typed_value(d, value):
 
 
 def can_be_axis(d):
-    return d['is_required'] and not d['multiple'] and d['value_type'] in ('number', 'enum', 'boolean')
+    # the colour is the one text characteristic that may vary: its value is a dictionary colour
+    return d['is_required'] and not d['multiple'] and (
+        d['value_type'] in ('number', 'enum', 'boolean') or d.get('semantic') == 'color')
 
 
-def resolve(product, cat):
+def colors_by_name(client):
+    """The shop's colour dictionary: Ukrainian name → id (what a colour axis stores)."""
+    return {c['name_uk']: c['_id'] for c in client.call('GET', '/colors')}
+
+
+def resolve(product, cat, colors=None):
     """product.json → (attributes_v2, variant_axis, [variant_value]) with the category's keys."""
     spec = product['fillando']
     defs = {d['label']: d for d in cat['definitions']}
@@ -260,7 +267,13 @@ def resolve(product, cat):
     if axis:
         variant_values = []
         for v in product['variants']:
-            if axis['value_type'] == 'number':
+            if axis.get('semantic') == 'color':
+                if colors is None:
+                    raise ValueError('вісь — колір: словник кольорів є лише на живому сервері (--base)')
+                if v['v_value'] not in colors:
+                    raise ValueError(f'кольору «{v["v_value"]}» немає у словнику сайту')
+                variant_values.append(colors[v['v_value']])
+            elif axis['value_type'] == 'number':
                 variant_values.append(axis_number(v['v_value'], axis.get('unit')))
             else:
                 variant_values.append(typed_value(axis, v['v_value']))

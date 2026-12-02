@@ -22,7 +22,7 @@ import urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # `-I` leaves the script folder off sys.path
-from fillando_api import (PRODUCTS, UPLOAD_DIR, ApiError, Client, categories_offline, categories_online,
+from fillando_api import (PRODUCTS, colors_by_name, UPLOAD_DIR, ApiError, Client, categories_offline, categories_online,
                           configuration, resolve)
 
 
@@ -139,6 +139,7 @@ def main():
         client = Client(a.base)
         client.login()
         cats = categories_online(client)
+    colors = None  # loaded once, when a product varies by colour
 
     dirs = product_dirs(a.dirs)
     plans = []
@@ -153,7 +154,10 @@ def main():
         if cats[slug]['definitions'] is None:
             configuration(client, cats, slug)
         try:
-            attrs, axis, values = resolve(p, cats[slug])
+            defs = {d['label']: d for d in cats[slug]['definitions']}
+            if client and colors is None and (defs.get(p['fillando'].get('axis')) or {}).get('semantic') == 'color':
+                colors = colors_by_name(client)
+            attrs, axis, values = resolve(p, cats[slug], colors)
         except ValueError as e:
             sys.exit(f'{rel}: {e}')
         images = [[os.path.join(d, i) for i in v['images']] for v in p['variants']]

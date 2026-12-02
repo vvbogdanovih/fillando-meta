@@ -122,7 +122,8 @@ def value_error(char, value):
 
 
 def can_be_axis(char):
-    return bool(char.get('required')) and not char.get('multiple') and char['type'] in ('number', 'enum', 'boolean')
+    return bool(char.get('required')) and not char.get('multiple') and (
+        char['type'] in ('number', 'enum', 'boolean') or char.get('semantic') == 'color')
 
 
 def weight(row, cat):
@@ -197,7 +198,7 @@ def review(batch, cats):
                 add(row, 'Вісь варіантів', 'error', f'Осі «{axis}» немає серед характеристик категорії')
             elif not can_be_axis(chars[axis]):
                 add(row, 'Вісь варіантів', 'error',
-                    f'«{axis}» не може бути віссю: потрібна обов’язкова характеристика з одним значенням (число, список, так/ні)')
+                    f'«{axis}» не може бути віссю: потрібна обов’язкова характеристика з одним значенням (число, список, так/ні або колір)')
             else:
                 problem = 'не задано' if row.get('axis_value') is None else value_error(chars[axis], row['axis_value'])
                 if problem:
@@ -249,7 +250,10 @@ def review(batch, cats):
     for name, rows in products.items():
         first = rows[0]
         if len(rows) == 1:
-            if first.get('axis'):
+            # the colour is the SKU's colour even on a product with one SKU (the shop's rule)
+            axis_char = next((c for c in (cats.get(first.get("category")) or {}).get("characteristics", [])
+                              if c['label'] == first.get('axis')), {})
+            if first.get('axis') and axis_char.get('semantic') != 'color':
                 add(first, 'Вісь варіантів', 'error', 'Вісь задано, але в товарі один SKU')
             continue
         if len({r.get('category') for r in rows}) > 1:
