@@ -24,6 +24,12 @@ REF = ('Use the attached photo(s) as the exact reference for the product. Recrea
        'in the photo. Do not redesign or simplify it, and do not add parts, cables or components that are not in the '
        'photo. Ignore everything that is not the product itself: seller captions, infographics, watermarks, corner '
        'logos and small inset pictures. Change only the setting, as follows.')
+# A group tile stands for a whole branch that will grow: no reference photo (it would pull the picture back to the one
+# product the batch happens to have), generic items of the branch's expected range instead.
+GROUP = ('This image is the tile for a whole shop section, not for one product. No reference photo is used. Show a '
+         'small, tidy arrangement of typical items of the section as described below: generic, unbranded items with '
+         'no logos or readable markings, none of them copying a specific product. Treat the arrangement as one main '
+         'object.')
 STYLE = ('Photorealistic studio product photograph, premium modern e-commerce look. Low three-quarter camera angle, '
          '85 mm lens, shallow depth of field: the object in the foreground is perfectly sharp, anything behind it '
          'dissolves into a soft blur. Soft diffused daylight from the upper left, gentle contact shadow and a faint '
@@ -167,7 +173,8 @@ def build(out, cats, target, batch_rows, show_all, where):
                 'й міняє лише фон, світло та ракурс. Фото-референси лежать у теці '
                 f'{code(os.path.relpath(CATEGORY_REFS) + "/<адреса категорії>/")}; у картці вони показані мініатюрами.')]
     steps = ['Відкрийте новий чат (для кожної категорії — окремий).',
-             'Прикріпіть фото з картки в тому самому порядку: 01 — це «photo 1», 02 — «photo 2».',
+             'Прикріпіть фото з картки в тому самому порядку: 01 — це «photo 1», 02 — «photo 2». '
+             'Для групової категорії фото не прикріплюйте.',
              'Вставте промт із картки повністю, англійською, нічого не змінюючи.',
              'Якщо предмет вийшов не таким, як на фото, напишіть у тому ж чаті: '
              f'{code("Make the product match the reference photo exactly, keep everything else.")}',
@@ -236,7 +243,7 @@ def build(out, cats, target, batch_rows, show_all, where):
                       table(rows, [44, 16, 17, 22, 17, 20, 38], fills=fills)]
 
         # the tile image
-        image, photos = category_image_file(slug), refs(slug)
+        image, photos = category_image_file(slug), (refs(slug) if product else [])
         block = [Spacer(1, 6), p('Зображення плитки — квадрат 1:1', CELLB), Spacer(1, 2)]
         if image:
             block += [Table([[Image(image, 40 * mm, 40 * mm, kind='proportional'),
@@ -247,7 +254,10 @@ def build(out, cats, target, batch_rows, show_all, where):
         else:
             block.append(p(f'Потрібен файл {code(os.path.relpath(os.path.join(CATEGORY_IMAGES, slug + ".png")))} '
                            '(або .jpg / .webp).', CELL))
-            if photos:
+            if not product:
+                block.append(p('Група: фото не прикріплюйте — сцена описує типовий асортимент усієї гілки, '
+                               'а не товари цієї партії.', CELL))
+            elif photos:
                 thumbs = Table([[Image(f, 38 * mm, 38 * mm, kind='proportional') for f in photos[:4]],
                                 [Paragraph(f'фото {i} — {code(os.path.basename(f))}', CELL)
                                  for i, f in enumerate(photos[:4], 1)]],
@@ -262,7 +272,7 @@ def build(out, cats, target, batch_rows, show_all, where):
             scene = (cat.get('image') or {}).get('scene')
             if scene:
                 block += [p('Промт (вставити повністю):', CELL), Spacer(1, 2),
-                          table([[Paragraph(e(f'{REF} {scene} {STYLE}'), MONO)]], [WIDTH], head=False)]
+                          table([[Paragraph(e(f'{REF if product else GROUP} {scene} {STYLE}'), MONO)]], [WIDTH], head=False)]
             else:
                 block.append(p('! Сцену для промту ще не описано (image.scene у файлі категорій).', WARN))
         story += [KeepTogether(block), Spacer(1, 14)]

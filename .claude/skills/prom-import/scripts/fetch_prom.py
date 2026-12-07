@@ -25,7 +25,8 @@ def curl(args):
 
 
 def api_product(key, pid):
-    return json.loads(curl(["-H", f"Authorization: Bearer {key}", f"https://my.prom.ua/api/v1/products/{pid}"]))["product"]
+    return json.loads(curl(["--retry", "2", "--max-time", "60", "-H", f"Authorization: Bearer {key}",
+                            f"https://my.prom.ua/api/v1/products/{pid}"]))["product"]
 
 
 def page_attributes(pid):
@@ -61,7 +62,10 @@ def main():
         try:
             p = api_product(key, pid)
         except subprocess.CalledProcessError as e:
-            rec.update(status="not_found", error=str(e))
+            # Only curl's exit 22 (an HTTP error under --fail) means Prom answered; anything else (28 = timeout)
+            # is a network failure worth a rerun. str(e) would carry the command line, the API key included.
+            rec.update(status="not_found" if e.returncode == 22 else "fetch_failed",
+                       error=f"curl exit {e.returncode}: {e.stderr.decode('utf-8', 'replace').strip()[:300]}")
         else:
             rec.update({
                 "sku": p.get("sku"),

@@ -81,9 +81,9 @@ def init(raw_dir, batch_dir):
     added = 0
     # a Prom ID that returned nothing must not vanish from the batch: it becomes an error the owner sees
     batch['missing'] = [{'n': r['n'], 'prom_id': r['prom_id'], 'sku': r.get('expected_sku'), 'name': r.get('position')}
-                        for r in recs if r.get('status') == 'not_found']
+                        for r in recs if r.get('status') in ('not_found', 'fetch_failed')]
     for r in recs:
-        if r['prom_id'] in known or r.get('status') == 'not_found':
+        if r['prom_id'] in known or r.get('status') in ('not_found', 'fetch_failed'):
             continue
         batch['rows'].append({
             'n': r['n'], 'prom_id': r['prom_id'], 'sku': r['sku'], 'name': r['name_uk'], 'price': r['price'],
