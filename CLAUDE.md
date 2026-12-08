@@ -6,14 +6,17 @@
 
 ## Scope
 
-Fillando складається з двох child-репозиторіїв:
+Fillando складається з двох child-репозиторіїв (і одного локального інструмента):
 
 | Repo | Directory | Stack | GitHub |
 |------|-----------|-------|--------|
 | **Backend** | `repos/fillando-be/` | NestJS, MongoDB (Mongoose), JWT, Argon2, S3, Resend, Nova Post API | `vvbogdanovih/fillando-be` |
 | **Frontend** | `repos/fillando-fe/` | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, Zustand, React Query, React Hook Form + Zod | `vvbogdanovih/fillando-fe` |
+| **Prom mirror** (локальний інструмент) | `repos/fillando-prom-mirror/` | Next.js 16, TypeScript, `node:sqlite` | — (лише локально, не в `repos.manifest`) |
 
 Child repos клонуються в директорію `repos/` (керується через `repos.manifest` + `scripts/clone-all.sh`) і **gitignored** в мета-репо. Кожен має власний remote і CLAUDE.md з деталями.
+`fillando-prom-mirror` — локальна копія Prom-магазину NicePrice, розкладена за деревом Fillando, для
+перегляду асортименту й набору партій prom-import; repo без remote, тому `clone-all.sh` його не бачить.
 
 ---
 
@@ -56,7 +59,8 @@ fillando-meta/                ← мета-репо (цей git)
 ├── tmp/                      ← [gitignored] тимчасові файли (дампи, експорти, чернетки); товари — tmp/products/
 └── repos/                    ← [gitignored] child repos
     ├── fillando-be/          ← backend repo
-    └── fillando-fe/          ← frontend repo
+    ├── fillando-fe/          ← frontend repo
+    └── fillando-prom-mirror/ ← локальний Prom NicePrice (без remote): yarn sync:prom, yarn dev → :9100
 ```
 
 ---
@@ -252,6 +256,7 @@ Claude Code агент повинен:
 | Як налаштувати env | `docs/runbooks/env-template.env` + `docs/environments.md` |
 | Шаблони нових документів | `docs/templates/` |
 | **Що вважається зробленим** | `docs/plans/plan-0005-catalog-target-state.md` |
+| Локальний Prom (розкладка асортименту, партії) | `repos/fillando-prom-mirror/CLAUDE.md` |
 | Backend конвенції | `repos/fillando-be/CLAUDE.md` |
 | Frontend конвенції | `repos/fillando-fe/CLAUDE.md` |
 | API endpoints | `repos/fillando-be/openapi.json` |

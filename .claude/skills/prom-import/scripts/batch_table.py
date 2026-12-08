@@ -78,6 +78,9 @@ def init(raw_dir, batch_dir):
                    if re.fullmatch(r'\d+\.json', os.path.basename(p))), key=lambda r: r['n'])
     prices_path = os.path.join(raw_dir, 'table_prices.json')
     table_prices = json.load(open(prices_path, encoding='utf-8')) if os.path.exists(prices_path) else {}
+    # A batch made in the local Prom mirror (repos/fillando-prom-mirror) carries where each product sits there
+    hints_path = os.path.join(raw_dir, 'mirror_hints.json')
+    hints = json.load(open(hints_path, encoding='utf-8')) if os.path.exists(hints_path) else {}
     added = 0
     # a Prom ID that returned nothing must not vanish from the batch: it becomes an error the owner sees
     batch['missing'] = [{'n': r['n'], 'prom_id': r['prom_id'], 'sku': r.get('expected_sku'), 'name': r.get('position')}
@@ -93,6 +96,13 @@ def init(raw_dir, batch_dir):
             'net_weight_g': None, 'net_weight_source': None, 'weight_g': None, 'values': {},
             'candidates': {a['name']: a['value'] for a in r.get('attributes') or [] if a.get('value')},
             'questions': []})
+        hint = hints.get(r['prom_id']) or {}
+        if hint.get('fillando_slug'):
+            batch['rows'][-1]['category'] = hint['fillando_slug']
+        elif hint.get('node_name'):
+            batch['rows'][-1]['questions'].append({
+                'field': 'Категорія', 'proposal': hint['node_name'],
+                'text': f'Локальний Prom кладе товар у «{hint["node_name"]}»: на Fillando такої категорії ще немає'})
         added += 1
     batch['rows'].sort(key=lambda r: r['n'])
     save(batch_dir, batch)
