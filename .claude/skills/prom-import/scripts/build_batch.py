@@ -7,7 +7,8 @@ differ by the axis. Writes <batch_dir>/<product>/product.json and converts the p
 <raw_dir>/<prom_id>/NN.jpg → photos/NN.webp (one SKU) or photos/<sku>/NN.webp (several), WebP q80 via convert.js.
 The name is the Prom name for a single SKU; a product with variants needs `product_name` on its rows — the
 shared part of the names, without what differs between the SKUs (the shop appends the axis value itself).
-`description.html` and `research.md` in the product folder are never touched. When the table has no errors the
+`description.html` and `research.md` in the product folder are never touched. Rows with `existing_product` add SKUs
+to a product on the site: their folder needs no name and no description. When the table has no errors the
 `fillando` block and weights are written at once (the same as `batch_table.py apply`).
 """
 import json, os, re, subprocess, sys
@@ -53,6 +54,8 @@ def main(raw_dir, batch_dir):
             problems.append(f"{name}: назва теки товару не може містити «/» чи починатися з «.» або «_»")
             continue
         title = next((r["product_name"] for r in rows if r.get("product_name")), None)
+        if not title and rows[0].get("existing_product"):  # the site keeps the product's own name
+            title = f'(наявний товар {rows[0]["existing_product"]})'
         if not title and len(rows) > 1:
             problems.append(f"{name}: {len(rows)} SKU — задайте спільну назву товару в product_name")
             continue

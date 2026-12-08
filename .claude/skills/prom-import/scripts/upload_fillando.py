@@ -16,14 +16,19 @@ before a single write. Login comes from tmp/.fillando-admin.env (FILLANDO_EMAIL,
 FILLANDO_PASSWORD) — never printed. State per host in tmp/products/_upload/<host>.json makes a
 re-run skip what is already created; a product found by name in its category is skipped too.
 Writes are sequential: every create sends the catalog-wide `expected_revision`.
+
+A product.json whose `fillando` block has `existing_product` (batch_table.py) adds its SKUs to that product on the
+site instead of creating one: `PATCH /products/:id/admin/typed-draft` with `variant_action: add`, one SKU per call,
+as a draft. The product's name, description and characteristics stay as they are; a SKU whose prom_id the product
+already has is skipped, an axis value or article it already has stops the run before any write.
 """
 import argparse, glob, hashlib, html as htmllib, json, os, re, secrets, sys, uuid
 import urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # `-I` leaves the script folder off sys.path
-from fillando_api import (PRODUCTS, colors_by_name, UPLOAD_DIR, ApiError, Client, categories_offline, categories_online,
-                          configuration, resolve)
+from fillando_api import (PRODUCTS, colors_by_name, UPLOAD_DIR, ApiError, Client, axis_number, categories_offline,
+                          categories_online, configuration, resolve, typed_value)
 
 
 def quill_delta(html):
@@ -120,6 +125,54 @@ def existing(client, cat, name):
     return next((i['id'] for i in found['items'] if i['name'] == name), None)
 
 
+def extend_plan(client, cats, rel, d, p, colors):
+    """A product.json that adds SKUs to `fillando.existing_product` → plan; exits on anything that does not fit."""
+    spec, pid = p['fillando'], p['fillando']['existing_product']
+    try:
+        shop = client.call('GET', f'/products/{pid}/admin/typed-draft')
+    except ApiError as e:
+        sys.exit(f'{rel}: товару {pid} на сайті немає ({e})' if '→ 404' in str(e) else str(e))
+    if shop['category_id'] != cats[spec['category']]['id']:
+        sys.exit(f'{rel}: товар «{shop["name"]}» лежить не в категорії «{spec["category"]}»')
+    axis = next((x for x in shop['definitions'] if shop['variant_axis'] and x['key'] == shop['variant_axis']['key']), None)
+    if not axis or axis['label'] != spec.get('axis'):
+        sys.exit(f'{rel}: вісь товару на сайті — «{axis["label"] if axis else "немає"}», у партії — «{spec.get("axis")}»')
+    if spec.get('values'):
+        sys.exit(f'{rel}: характеристики наявного товару партія не змінює (values має бути порожнім)')
+    taken = {str(v['variant_value']): v['name'] for v in shop['variants']}
+    have_prom = {str(v.get('prom_id')): v for v in shop['details']['variants'] if v.get('prom_id')}
+    have_sku = {str(v.get('vendor_product_sku') or '').strip().casefold(): v for v in shop['details']['variants']}
+    values, todo = [], []
+    for v in p['variants']:
+        try:
+            if axis.get('semantic') == 'color':
+                if v['v_value'] not in colors:
+                    raise ValueError(f'кольору «{v["v_value"]}» немає у словнику сайту')
+                value = colors[v['v_value']]
+            elif axis['value_type'] == 'number':
+                value = axis_number(v['v_value'], axis.get('unit'))
+            else:
+                value = typed_value(axis, v['v_value'])
+        except ValueError as e:
+            sys.exit(f'{rel}: {e}')
+        values.append(value)
+        if str(v['prom_id']) in have_prom:
+            continue  # added before: a re-run skips it
+        if str(value) in taken:
+            sys.exit(f'{rel}: значення осі «{v["v_value"]}» уже має SKU «{taken[str(value)]}»')
+        if v['vendor_product_sku'].strip().casefold() in have_sku:
+            sys.exit(f'{rel}: артикул {v["vendor_product_sku"]} у товарі вже є (з іншим prom_id)')
+        todo.append(str(v['prom_id']))
+    if len(set(map(str, values))) != len(values):
+        sys.exit(f'{rel}: значення осі в партії повторюються')
+    images = [[os.path.join(d, i) for i in v['images']] for v in p['variants']]
+    for f in (f for group in images for f in group):
+        if not os.path.exists(f):
+            sys.exit(f'{rel}: немає фото {f}')
+    return dict(rel=rel, product=p, slug=spec['category'], extend=pid, shop=shop, axis={'key': axis['key']},
+                values=values, images=images, todo=todo)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--base', help='API base: http://localhost:3000 or https://api.fillando.com')
@@ -151,6 +204,13 @@ def main():
             sys.exit(f'{rel}: немає блоку fillando — спершу batch_table.py apply')
         if slug not in cats:
             sys.exit(f'{rel}: категорії «{slug}» немає')
+        if p['fillando'].get('existing_product'):
+            if not client:
+                sys.exit(f'{rel}: SKU до наявного товару перевіряються лише проти сервера (--base)')
+            if colors is None:
+                colors = colors_by_name(client)
+            plans.append(extend_plan(client, cats, rel, d, p, colors))
+            continue
         if cats[slug]['definitions'] is None:
             configuration(client, cats, slug)
         try:
@@ -176,6 +236,12 @@ def main():
         for dfn in c['definitions'] or []:
             defs_label[dfn['key']] = dfn
     for pl in plans:
+        if pl.get('extend'):
+            print(f"• {pl['rel']} → {pl['slug']}: додати SKU до «{pl['shop']['name']}» ({pl['extend']})")
+            for v, imgs in zip(pl['product']['variants'], pl['images']):
+                print(f"    SKU {v['vendor_product_sku']} prom {v['prom_id']} ціна {v['price']} вісь {v['v_value']}"
+                      f" вага {v.get('weight_g')} фото {len(imgs)}" + ('' if str(v['prom_id']) in pl['todo'] else ' — уже є'))
+            continue
         shown = {}
         for at in pl['attrs']:
             dfn = defs_label[at['k']]
@@ -204,21 +270,36 @@ def main():
     unknown = sorted({pl['product']['vendor'] for pl in plans if pl['product']['vendor'].lower() not in vendor_ids})
     if unknown:
         sys.exit('Немає постачальника на сайті: ' + ', '.join(unknown))
+    for pl in plans:
+        if pl.get('extend') and pl['shop']['vendor_id'] != vendor_ids[pl['product']['vendor'].lower()]:
+            sys.exit(f'{pl["rel"]}: у товара на сайті інший постачальник, ніж «{pl["product"]["vendor"]}»')
     if a.dry_run:  # read-only: what a real run would do
         create = 0
         for pl in plans:
             cat = cats[pl['slug']]
+            if pl.get('extend'):
+                print(f'  {pl["rel"]}: буде додано SKU чернетками {len(pl["todo"])}, уже є {len(pl["values"]) - len(pl["todo"])}')
+                continue
             there = state.get(pl['rel']) or existing(client, cat, pl['product']['name'])
             create += not there
             status = f'уже є ({there})' if there else \
                 ('буде створено чернеткою' + ('' if cat['status'] == 'active' else ' у неопублікованій категорії'))
             print(f'  {pl["rel"]}: {status}')
-        print(f'Перевірка без запису: буде створено {create}, уже є {len(plans) - create}. Нічого не записано.')
+        plain = [pl for pl in plans if not pl.get('extend')]
+        added = sum(len(pl['todo']) for pl in plans if pl.get('extend'))
+        print(f'Перевірка без запису: буде створено товарів {create}, уже є {len(plain) - create}'
+              + (f'; SKU до наявних товарів буде додано {added}' if len(plain) < len(plans) else '') + '. Нічого не записано.')
         return
     images = Images(client)
 
     for pl in plans:
         rel, p = pl['rel'], pl['product']
+        if pl.get('extend'):
+            add_skus(client, images, pl)
+            state[rel] = pl['extend']
+            os.makedirs(UPLOAD_DIR, exist_ok=True)
+            json.dump(state, open(state_path, 'w'), ensure_ascii=False, indent=1)
+            continue
         if rel in state:
             print(f'= {rel}: уже створено ({state[rel]})')
             continue
@@ -246,6 +327,25 @@ def main():
         json.dump(state, open(state_path, 'w'), ensure_ascii=False, indent=1)
         print(f'+ {rel}: {res["product_id"]} (revision {res["revision"]})')
     print(f'Готово: {len(state)} товарів у стані {state_path}')
+
+
+def add_skus(client, images, pl):
+    """One PATCH per SKU, each on a fresh read: the catalogue revision moves with every write."""
+    pid = pl['extend']
+    for v, value, imgs in zip(pl['product']['variants'], pl['values'], pl['images']):
+        shop = client.call('GET', f'/products/{pid}/admin/typed-draft')
+        if any(str(x.get('prom_id')) == str(v['prom_id']) for x in shop['details']['variants']):
+            print(f'= {pl["rel"]}: {v["vendor_product_sku"]} уже є')
+            continue
+        action = {'type': 'add', 'variant_value': value, 'price': float(v['price']), 'stock': 0,
+                  'weight_g': v.get('weight_g'), 'vendor_product_sku': v['vendor_product_sku'],
+                  'prom_id': str(v['prom_id']), 'images': images.urls(imgs)}
+        res = client.write('PATCH', f'/products/{pid}/admin/typed-draft', {
+            'expected_revision': shop['revision'], 'name': shop['name'], 'attributes_v2': shop['attributes_v2'],
+            'variant_axis': shop['variant_axis'],
+            'variants': [{'id': x['id'], 'variant_value': x['variant_value']} for x in shop['variants']],
+            'variant_action': action})
+        print(f'+ {pl["rel"]}: {v["vendor_product_sku"]} ({v["v_value"]}) → {pid} (revision {res["revision"]})')
 
 
 if __name__ == '__main__':

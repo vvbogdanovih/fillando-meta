@@ -23,6 +23,16 @@ A row is one SKU:
      "candidates": {"Виробник": "Jikong"},   # what Prom says — reference only, never a value by itself
      "questions": [{"field": "Інтерфейси", "text": "…", "proposal": "…"}]}
 
+A row may add a SKU to a product that is already on the site instead of making a new one:
+
+    {"existing_product": "69c3a587055a17e4326891dc", "axis": "Колір", "axis_value": "Фіолетовий", "values": {}, …}
+
+Such a product keeps its own name, description and characteristics: its rows carry no `values`, need no
+description and no `product_name`; only the axis value, the weight and the photos are the batch's.
+Rows the owner decided not to take (the same article already on the site under another Prom card, a duplicate
+inside the batch) move to `batch["skipped"]`: [{"n", "prom_id", "sku", "name", "reason"}]; `init` does not
+bring them back.
+
 Rules `check` enforces:
 - a value needs a source that starts with [M] (manufacturer's document), [F] (photo of the product), [E]
   (model-independent engineering fact) or «власник»; a seller's text ([S]) is never a source;
@@ -86,7 +96,7 @@ def init(raw_dir, batch_dir):
     path = os.path.join(batch_dir, 'batch.json')
     batch = json.load(open(path, encoding='utf-8')) if os.path.exists(path) else \
         {'batch': os.path.basename(os.path.abspath(batch_dir)), 'rows': []}
-    known = {r['prom_id'] for r in batch['rows']}
+    known = {r['prom_id'] for r in batch['rows']} | {str(r['prom_id']) for r in batch.get('skipped') or []}
     recs = sorted((json.load(open(p, encoding='utf-8')) for p in glob.glob(os.path.join(glob.escape(raw_dir), '*.json'))
                    if re.fullmatch(r'\d+\.json', os.path.basename(p))), key=lambda r: r['n'])
     prices_path = os.path.join(raw_dir, 'table_prices.json')
@@ -185,9 +195,12 @@ def review(batch, cats):
     for m in batch.get('missing') or []:
         add(dict(m, category=None), 'Prom ID', 'error',
             f'За Prom ID {m["prom_id"]} товару на Prom немає («{m.get("name") or ""}»): позицію не взято в партію')
+    for m in batch.get('skipped') or []:
+        add(dict(m, category=None), None, 'note', f'Пропущено за рішенням власника: {m["reason"]}')
     for row in batch['rows']:
         products.setdefault(row['product'], []).append(row)
         cat = cats.get(row['category']) if row.get('category') else None
+        extends = bool(row.get('existing_product'))
         if not row.get('sku'):
             add(row, 'Артикул', 'error', f'На Prom у позиції {row["prom_id"]} («{row["name"]}») порожній артикул, '
                 'а для Fillando він обов’язковий: задайте артикул на Prom і стягніть позицію ще раз')
@@ -229,6 +242,13 @@ def review(batch, cats):
                         f'У списку «{axis}» немає варіанта «{row["axis_value"]}»', 'додати варіант у категорію')
             if axis in row['values']:
                 add(row, axis, 'error', f'«{axis}» — вісь, її значення задає стовпець «Значення осі»')
+        if extends:
+            if not re.fullmatch(r'[a-f0-9]{24}', str(row['existing_product'])):
+                add(row, 'Товар', 'error', f'existing_product «{row["existing_product"]}» — не id товару')
+            if not axis:
+                add(row, 'Вісь варіантів', 'error', 'SKU до наявного товару додається лише по його осі варіантів')
+            if row['values']:
+                add(row, None, 'error', 'Характеристики наявного товару партія не змінює: values має бути порожнім')
         for label, cell in row['values'].items():
             char = chars.get(label)
             if not char:
@@ -253,7 +273,7 @@ def review(batch, cats):
                         'додати варіант у категорію')
         for label, char in chars.items():
             asked = any(q.get('field') == label for q in row.get('questions') or [])  # already asked in words
-            if char.get('required') and label != axis and label not in row['values'] and not asked:
+            if char.get('required') and label != axis and label not in row['values'] and not asked and not extends:
                 hint = row.get('candidates', {}).get(label)
                 add(row, label, 'question', f'Обов’язкова «{label}» без підтвердженого значення',
                     f'на Prom: {hint} (не перевірено)' if hint else '')
@@ -262,7 +282,7 @@ def review(batch, cats):
             add(row, 'Вага з пакуванням, г', 'question', f'Немає ваги: {how}')
         elif how == 'типова вага категорії':
             add(row, 'Вага з пакуванням, г', 'note', f'Вага {grams} г — типова для категорії')
-        if tier(row, cat) not in TIER_LABEL and row['category'] not in no_tier:
+        if not extends and tier(row, cat) not in TIER_LABEL and row['category'] not in no_tier:
             no_tier.add(row['category'])  # asked once per category, not per SKU
             add(row, 'Рівень опису', 'question', f'Для категорії «{cat["name"]}» не задано рівень описів',
                 'досліджений або швидкий')
@@ -279,6 +299,9 @@ def review(batch, cats):
             continue
         if len({r.get('category') for r in rows}) > 1:
             add(first, 'Товар', 'error', f'SKU товару «{name}» лежать у різних категоріях')
+            continue
+        if len({r.get('existing_product') for r in rows}) > 1:
+            add(first, 'Товар', 'error', f'SKU товару «{name}» мають різний existing_product')
             continue
         if len({r.get('axis') for r in rows}) > 1 or not first.get('axis'):
             add(first, 'Вісь варіантів', 'error', f'У товарі «{name}» {len(rows)} SKU: усім потрібна одна вісь варіантів')
@@ -597,7 +620,11 @@ def apply(batch_dir):
         cat = cats[rows[0]['category']]
         product['fillando'] = {'category': rows[0]['category'], 'axis': rows[0].get('axis'),
                                'values': {k: v['value'] for k, v in rows[0]['values'].items()}}
-        product['description_tier'] = tier(rows[0], cat)
+        if rows[0].get('existing_product'):  # SKUs added to a product on the site: its description stays
+            product['fillando']['existing_product'] = rows[0]['existing_product']
+            product['description_tier'] = None
+        else:
+            product['description_tier'] = tier(rows[0], cat)
         for row in rows:
             variant = by_prom[row['prom_id']]
             if row.get('axis'):

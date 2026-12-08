@@ -11,6 +11,8 @@
 activates all its ready SKUs with it; in a category that is already public each ready draft SKU of the batch
 is activated one by one. A product the shop considers incomplete stays a draft and is listed. Without `--write`
 nothing is changed. Unpublishing is not here on purpose: that is done in the admin.
+For a product the batch only adds SKUs to (`fillando.existing_product`) both commands look at the batch's SKUs
+only: the product's other SKUs are not the batch's business.
 """
 import argparse, glob, json, os, sys, urllib.parse
 from datetime import datetime
@@ -35,7 +37,9 @@ def collect(client, batch_dir, base):
         local = json.load(open(pj, encoding='utf-8'))
         rel = os.path.relpath(os.path.dirname(pj), PRODUCTS)
         slug = (local.get('fillando') or {}).get('category')
-        item = {'rel': rel, 'local': local, 'id': state.get(rel), 'detail': None, 'category': slug, 'problems': []}
+        extends = (local.get('fillando') or {}).get('existing_product')
+        item = {'rel': rel, 'local': local, 'id': extends or state.get(rel), 'detail': None, 'category': slug,
+                'problems': [], 'extends': bool(extends)}
         products.append(item)
         def detail():
             try:
@@ -46,7 +50,7 @@ def collect(client, batch_dir, base):
                 return None  # the state file is from another copy of the database
 
         d = detail() if item['id'] else None
-        if not d and slug in cats:  # created by another machine, before the state file, or the database was replaced
+        if not d and slug in cats and not extends:  # created by another machine, before the state file, or the database was replaced
             found = client.call('GET', f'/products/admin/typed-drafts?category_id={cats[slug]["id"]}&q='
                                 + urllib.parse.quote(local['name'][:100]))
             item['id'] = next((i['id'] for i in found['items'] if i['name'] == local['name']), None)
@@ -60,7 +64,7 @@ def collect(client, batch_dir, base):
         mine = {str(v['prom_id']): v for v in local['variants']}
         for pid in sorted(set(mine) - set(shop)):
             item['problems'].append(f'SKU {mine[pid]["vendor_product_sku"]} (prom {pid}) немає на сайті')
-        for pid in sorted(set(shop) - set(mine)):
+        for pid in sorted(set(shop) - set(mine)) if not extends else ():
             item['problems'].append(f'на сайті є SKU з prom_id {pid}, якого немає в партії')
         for pid in sorted(set(mine) & set(shop)):
             sku = mine[pid]['vendor_product_sku']
@@ -78,7 +82,11 @@ def variants(item):
     """Shop SKUs of a product with status and details joined: [{id, sku, status, price, weight_g, images, …}]."""
     d = item['detail']
     details = {v['id']: v for v in d['details']['variants']}
-    return [{**details.get(v['id'], {}), **v} for v in d['variants']]
+    rows = [{**details.get(v['id'], {}), **v} for v in d['variants']]
+    if item.get('extends'):  # only the SKUs this batch added
+        mine = {str(v['prom_id']) for v in item['local']['variants']}
+        rows = [v for v in rows if str(v.get('prom_id')) in mine]
+    return rows
 
 
 def report(client, batch_dir, base):
@@ -153,7 +161,7 @@ def publish(client, batch_dir, base, write):
         if p['category'] in chain:
             continue  # its SKUs go with the category
         d = p['detail']
-        drafts = [v for v in d['variants'] if v['status'] == 'draft']
+        drafts = [v for v in variants(p) if v['status'] == 'draft']
         if not drafts:
             continue
         if not d['readiness']['data_ready']:
