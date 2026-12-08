@@ -33,7 +33,7 @@ Missing required values, missing weight and list options that do not exist yet a
 import datetime, glob, json, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # `-I` leaves the script folder off sys.path
-from fillando_api import REGISTRY
+from fillando_api import REGISTRY, ROOT
 
 SOURCE = re.compile(r'^(\[(M|F|E)\]|власник)')
 TIER_LABEL = {'researched': 'досліджений', 'quick': 'швидкий'}
@@ -68,6 +68,19 @@ def folder(sku):
 
 # ---------- init ----------
 
+MIRROR = os.path.join(ROOT, 'repos', 'fillando-prom-mirror', 'data')
+
+
+def mirror_hints():
+    """Prom ID → tree node of the local Prom mirror (repos/fillando-prom-mirror), if it is cloned."""
+    try:
+        nodes = {n['id']: n for n in json.load(open(os.path.join(MIRROR, 'taxonomy.json'), encoding='utf-8'))['nodes']}
+        assignments = json.load(open(os.path.join(MIRROR, 'assignments.json'), encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    return {pid: nodes[a['node']] for pid, a in assignments.items() if a['node'] in nodes}
+
+
 def init(raw_dir, batch_dir):
     os.makedirs(batch_dir, exist_ok=True)
     path = os.path.join(batch_dir, 'batch.json')
@@ -78,9 +91,7 @@ def init(raw_dir, batch_dir):
                    if re.fullmatch(r'\d+\.json', os.path.basename(p))), key=lambda r: r['n'])
     prices_path = os.path.join(raw_dir, 'table_prices.json')
     table_prices = json.load(open(prices_path, encoding='utf-8')) if os.path.exists(prices_path) else {}
-    # A batch made in the local Prom mirror (repos/fillando-prom-mirror) carries where each product sits there
-    hints_path = os.path.join(raw_dir, 'mirror_hints.json')
-    hints = json.load(open(hints_path, encoding='utf-8')) if os.path.exists(hints_path) else {}
+    hints = mirror_hints()
     added = 0
     # a Prom ID that returned nothing must not vanish from the batch: it becomes an error the owner sees
     batch['missing'] = [{'n': r['n'], 'prom_id': r['prom_id'], 'sku': r.get('expected_sku'), 'name': r.get('position')}
@@ -96,13 +107,13 @@ def init(raw_dir, batch_dir):
             'net_weight_g': None, 'net_weight_source': None, 'weight_g': None, 'values': {},
             'candidates': {a['name']: a['value'] for a in r.get('attributes') or [] if a.get('value')},
             'questions': []})
-        hint = hints.get(r['prom_id']) or {}
-        if hint.get('fillando_slug'):
-            batch['rows'][-1]['category'] = hint['fillando_slug']
-        elif hint.get('node_name'):
+        node = hints.get(str(r['prom_id']))
+        if node and node.get('fillando_slug'):
+            batch['rows'][-1]['category'] = node['fillando_slug']
+        elif node:
             batch['rows'][-1]['questions'].append({
-                'field': 'Категорія', 'proposal': hint['node_name'],
-                'text': f'Локальний Prom кладе товар у «{hint["node_name"]}»: на Fillando такої категорії ще немає'})
+                'field': 'Категорія', 'proposal': node['name'],
+                'text': f'Локальний Prom кладе товар у «{node["name"]}»: на Fillando такої категорії ще немає'})
         added += 1
     batch['rows'].sort(key=lambda r: r['n'])
     save(batch_dir, batch)

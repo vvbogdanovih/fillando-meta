@@ -8,6 +8,9 @@
 		},
 		{
 			"path": "repos/fillando-fe"
+		},
+		{
+			"path": "repos/fillando-prom-mirror"
 		}
 	],
 	"settings": {}
