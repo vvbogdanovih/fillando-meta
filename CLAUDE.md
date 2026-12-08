@@ -60,7 +60,7 @@ fillando-meta/                ← мета-репо (цей git)
 └── repos/                    ← [gitignored] child repos
     ├── fillando-be/          ← backend repo
     ├── fillando-fe/          ← frontend repo
-    └── fillando-prom-mirror/ ← локальний Prom NicePrice (без remote): yarn sync:prom, yarn dev → :9100
+    └── fillando-prom-mirror/ ← локальний Prom NicePrice (без remote): yarn sync:prom, yarn dev → :9101
 ```
 
 ---
