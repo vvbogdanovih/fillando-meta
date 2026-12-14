@@ -112,6 +112,14 @@ def mirror_hints():
     return {pid: nodes[a['node']] for pid, a in assignments.items() if a['node'] in nodes}
 
 
+def mirror_skips():
+    """Prom ID → the owner's «не виставляти» mark in the local Prom mirror ({note?, at}), if it is cloned."""
+    try:
+        return json.load(open(os.path.join(MIRROR, 'skips.json'), encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+
+
 def init(raw_dir, batch_dir):
     os.makedirs(batch_dir, exist_ok=True)
     path = os.path.join(batch_dir, 'batch.json')
@@ -123,6 +131,7 @@ def init(raw_dir, batch_dir):
     prices_path = os.path.join(raw_dir, 'table_prices.json')
     table_prices = json.load(open(prices_path, encoding='utf-8')) if os.path.exists(prices_path) else {}
     hints = mirror_hints()
+    skips = mirror_skips()
     added = 0
     # a Prom ID that returned nothing must not vanish from the batch: it becomes an error the owner sees
     batch['missing'] = [{'n': r['n'], 'prom_id': r['prom_id'], 'sku': r.get('expected_sku'), 'name': r.get('position')}
@@ -145,6 +154,12 @@ def init(raw_dir, batch_dir):
             batch['rows'][-1]['questions'].append({
                 'field': 'Категорія', 'proposal': node['name'],
                 'text': f'Локальний Prom кладе товар у «{node["name"]}»: на Fillando такої категорії ще немає'})
+        skip = skips.get(str(r['prom_id']))
+        if skip is not None:  # marked in the mirror; the owner may have changed their mind, so ask
+            batch['rows'][-1]['questions'].append({
+                'field': 'Рішення', 'kind': 'owner', 'proposal': 'прибрати з партії',
+                'text': 'У локальному Prom товар позначено «не виставляти»'
+                        + (f': {skip["note"]}' if skip.get('note') else '')})
         added += 1
     batch['rows'].sort(key=lambda r: r['n'])
     save(batch_dir, batch)
