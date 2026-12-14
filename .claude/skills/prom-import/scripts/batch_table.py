@@ -76,6 +76,27 @@ def folder(sku):
     return sku.replace('/', '_').replace(' ', '_')
 
 
+def xlsx_sha(path):
+    import hashlib
+    return hashlib.sha256(open(path, 'rb').read()).hexdigest() if os.path.exists(path) else None
+
+
+def guard_xlsx(batch_dir, batch):
+    """batch.xlsx is the owner's working copy: never overwrite edits that `import` has not read.
+
+    export records the file's hash, import records the hash of the file it read. A file that differs from the
+    recorded hash holds the owner's unread edits: export stops. Every overwrite keeps a timestamped copy."""
+    path = os.path.join(batch_dir, 'batch.xlsx')
+    sha = xlsx_sha(path)
+    if sha is None:
+        return
+    backup = os.path.join(batch_dir, f'batch.{datetime.datetime.now():%Y%m%d-%H%M%S}.xlsx.bak')
+    import shutil
+    shutil.copy2(path, backup)
+    if sha != batch.get('xlsx_sha256'):
+        sys.exit(f'batch.xlsx змінено після останнього export (відповіді власника?): спершу `import`. Копія: {backup}')
+
+
 # ---------- init ----------
 
 MIRROR = os.path.join(ROOT, 'repos', 'fillando-prom-mirror', 'data')
@@ -390,6 +411,7 @@ def export(batch_dir):
     from openpyxl.worksheet.datavalidation import DataValidation
 
     batch, cats = load(batch_dir), registry()
+    guard_xlsx(batch_dir, batch)
     issues = review(batch, cats)
     fill = {'error': PatternFill('solid', fgColor='F8C9C4'), 'question': PatternFill('solid', fgColor='FFF2B3'),
             'note': PatternFill('solid', fgColor='E6E9ED'), 'head': PatternFill('solid', fgColor='153D35')}
@@ -507,6 +529,8 @@ def export(batch_dir):
     save(batch_dir, batch)
     path = os.path.join(batch_dir, 'batch.xlsx')
     wb.save(path)
+    batch['xlsx_sha256'] = xlsx_sha(path)
+    save(batch_dir, batch)
     count = lambda k: sum(1 for i in issues if i['kind'] == k)
     print(f'{path}: {len(batch["rows"])} SKU, помилок {count("error")}, питань {count("question")}, приміток {count("note")}')
 
@@ -517,6 +541,7 @@ def import_(batch_dir):
     batch, cats = load(batch_dir), registry()
     path = os.path.join(batch_dir, 'batch.xlsx')
     wb = load_workbook(path, data_only=True)
+    batch['xlsx_sha256'] = xlsx_sha(path)  # this file's edits are read now: export may replace it
     rows = {r['prom_id']: r for r in batch['rows']}
     stamp = f'власник, таблиця {datetime.date.today().isoformat()}'
     changes, problems = [], []

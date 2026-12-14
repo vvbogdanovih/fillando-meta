@@ -24,6 +24,16 @@ REF = ('Use the attached photo(s) as the exact reference for the product. Recrea
        'in the photo. Do not redesign or simplify it, and do not add parts, cables or components that are not in the '
        'photo. Ignore everything that is not the product itself: seller captions, infographics, watermarks, corner '
        'logos and small inset pictures. Change only the setting, as follows.')
+# A product tile may show several products of the category at once (owner, 14.12.2026: «більше фото для референсів, і
+# щоб промт робив колаж»): `image.collage: true` in the registry, one reference photo per product, the scene places them.
+COLLAGE = ('Each attached photo shows a different real product of this shop category; use every photo as the exact '
+           'reference for its product. Recreate each object faithfully: keep its true shape, proportions, colours, '
+           'materials, connectors and the placement of its markings exactly as in its photo. Do not redesign, merge or '
+           'simplify them, and do not add parts or products that are not in the photos. Ignore everything that is not '
+           'the product itself: seller captions, infographics, watermarks, corner logos, packaging text panels and small '
+           'inset pictures. Never invent text: brand names, capacities and voltages appear only where they are readable in a photo, spelled exactly; any marking you cannot copy exactly stays blank. Do not add products of other brands. Arrange all the products together in one photograph as a tidy, balanced collage-style group '
+           '(slightly overlapping, at different depths, none of them cut off by the frame), placed as follows. Treat the '
+           'whole group as the main object.')
 # A group tile stands for a whole branch that will grow: no reference photo (it would pull the picture back to the one
 # product the batch happens to have), generic items of the branch's expected range instead.
 GROUP = ('This image is the tile for a whole shop section, not for one product. No reference photo is used. Show a '
@@ -272,7 +282,7 @@ def build(out, cats, target, batch_rows, show_all, where):
             scene = (cat.get('image') or {}).get('scene')
             if scene:
                 block += [p('Промт (вставити повністю):', CELL), Spacer(1, 2),
-                          table([[Paragraph(e(f'{REF if product else GROUP} {scene} {STYLE}'), MONO)]], [WIDTH], head=False)]
+                          table([[Paragraph(e(f'{(COLLAGE if (cat.get("image") or {}).get("collage") else REF) if product else GROUP} {scene} {STYLE}'), MONO)]], [WIDTH], head=False)]
             else:
                 block.append(p('! Сцену для промту ще не описано (image.scene у файлі категорій).', WARN))
         story += [KeepTogether(block), Spacer(1, 14)]

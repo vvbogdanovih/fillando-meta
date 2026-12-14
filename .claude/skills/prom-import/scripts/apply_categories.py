@@ -13,6 +13,7 @@ category and the tile image.
        "seo": {"title": "…", "description": "…", "h1": "…", "intro_html": null, "bottom_html": null},
        "google": {"id": 499932, "path": "Hardware > Power & Electrical Supplies > …"},
        "image": {"scene": "The transfer switch from the photo alone, turned about 30 degrees …"},
+                                        # "collage": true — several products of the category, one photo per product
        "pipeline": {"description_tier": "researched", "packaging_g": 50, "default_weight_g": 300},
        "characteristics": [
          {"label": "Виробник", "type": "string", "required": true, "filter": true, "semantic": "brand"},
@@ -144,9 +145,10 @@ def check_file(spec):
                     not isinstance(google['path'], str) or not 1 <= len(google['path'].strip()) <= 500:
                 err('google — {"id": число, "path": "шлях із таксономії Google"}')
         image = cat.get('image')
-        if image is not None and (not isinstance(image, dict) or set(image) - {'scene'} or
-                                  not isinstance(image.get('scene', ''), str)):
-            err('image — {"scene": "сцена для промту англійською"}')
+        if image is not None and (not isinstance(image, dict) or set(image) - {'scene', 'collage'} or
+                                  not isinstance(image.get('scene', ''), str) or
+                                  not isinstance(image.get('collage', False), bool)):
+            err('image — {"scene": "сцена для промту англійською", "collage": true|false (кілька товарів, фото на кожен)}')
         pipe = cat.get('pipeline') or {}
         if pipe.get('description_tier') not in (None,) + TIERS:
             err(f'pipeline.description_tier — {" або ".join(TIERS)}')
