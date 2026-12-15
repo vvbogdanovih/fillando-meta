@@ -247,6 +247,26 @@ yarn -s ads:query "SELECT segments.product_item_id, segments.product_title, metr
   (`GoogleAdsSyncService`, потрібен `RUN_CRON=true`). Ручного імпорту CSV більше немає.
 - Чернетки аналізу й таблиці — у `tmp/ads/<дата>/`, не в репозиторії.
 
+### Google Analytics 4
+
+Поведінку відвідувачів (канали, сторінки входу, воронка «перегляд товару → кошик → оформлення →
+покупка», товари) брати так само напряму з GA4 — теж лише на читання:
+
+```bash
+cd repos/fillando-be
+
+# Будь-який звіт GA4: аргумент — тіло runReport у JSON, рядки повертаються пласкими
+yarn -s ga:query '{"dateRanges":[{"startDate":"7daysAgo","endDate":"yesterday"}],"dimensions":[{"name":"sessionDefaultChannelGroup"}],"metrics":[{"name":"sessions"},{"name":"addToCarts"},{"name":"checkouts"},{"name":"ecommercePurchases"},{"name":"purchaseRevenue"}]}'
+yarn -s ga:query --realtime '{"metrics":[{"name":"activeUsers"}]}'   # останні 30 хвилин
+yarn -s ga:query --metadata                                          # усі виміри й метрики
+```
+
+- Потрібен `GOOGLE_ANALYTICS_PROPERTY_ID` (числовий ID ресурсу, не `G-…`) у `repos/fillando-be/.env`;
+  ключ — той самий сервісний акаунт, у GA4 він має роль перегляду.
+- `itemId` у GA4 — це SKU, той самий `id`, що у фіді Merchant і `segments.product_item_id` в Ads.
+- GA4 бачить лише тих, кого зафіксував тег, а без згоди на cookie дані змодельовані. Дохід у GA4 —
+  не виручка магазину; гроші — `GET /admin/analytics`.
+
 ---
 
 ## Definition of Done
@@ -290,6 +310,7 @@ yarn -s ads:query "SELECT segments.product_item_id, segments.product_title, metr
 | Шаблони нових документів | `docs/templates/` |
 | **Що вважається зробленим** | `docs/plans/plan-0005-catalog-target-state.md` |
 | Живі дані Google Ads для порад | розділ «Google Ads: живі дані для порад» вище; `yarn ads:query` у `repos/fillando-be` |
+| Живі дані GA4 (воронка, канали) | підрозділ «Google Analytics 4» там само; `yarn ga:query` у `repos/fillando-be` |
 | Локальний Prom (розкладка асортименту, партії) | `repos/fillando-prom-mirror/CLAUDE.md` |
 | Backend конвенції | `repos/fillando-be/CLAUDE.md` |
 | Frontend конвенції | `repos/fillando-fe/CLAUDE.md` |
