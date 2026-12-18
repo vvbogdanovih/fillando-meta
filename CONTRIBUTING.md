@@ -40,8 +40,8 @@ connectivity smoke tests in `validate-env.sh`.
 ## 3. How we work
 
 - **Branching & commits:** follow [`docs/git-workflow.md`](docs/git-workflow.md)
-  (`dev` as the default integration branch + feature branches per component,
-  `main` for releases, Conventional Commits, PR rules).
+  (commit straight to `dev` in each component, `production` is live, `main` is
+  unused; Conventional Commits).
 - **Before building a feature:** check the [FRD](docs/requirements/FRD.md); for
   non-trivial work write a Technical Design ([`docs/designs/`](docs/designs/))
   and an implementation plan ([`docs/plans/`](docs/plans/)).
@@ -50,8 +50,8 @@ connectivity smoke tests in `validate-env.sh`.
   source of truth for implemented functionality — and delete the plan file
   once its status is `Done`; git history is the record, don't leave shipped
   plans in `docs/plans/`.
-- **One PR = one repo.** Never mix changes across `fillando-be` and
-  `fillando-fe` in a single PR.
+- **One commit = one repo.** Never mix changes across `fillando-be` and
+  `fillando-fe` in a single commit.
 
 ## 4. Where things live
 

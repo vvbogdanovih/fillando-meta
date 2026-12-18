@@ -16,7 +16,7 @@ itself — lives here.
 | **Що вважається зробленим** | [`plans/plan-0005-catalog-target-state.md`](plans/plan-0005-catalog-target-state.md) | Матриця приймання цільового стану. Реліз гілки — не приймання. |
 | Runbooks | [`runbooks/`](runbooks/) | Operational guides: deployment, env template. |
 | Templates | [`templates/`](templates/) | Starting points for new FRDs, TDs, plans and ADRs. |
-| Git workflow | [`git-workflow.md`](git-workflow.md) | Branching model, commits, PR rules. |
+| Git workflow | [`git-workflow.md`](git-workflow.md) | Branches (`dev` / `production`), commits. |
 | Environments | [`environments.md`](environments.md) | local / staging / production, config & secrets. |
 | Glossary | [`glossary.md`](glossary.md) | Shared definitions of domain terms. |
 
