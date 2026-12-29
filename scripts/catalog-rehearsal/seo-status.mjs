@@ -58,12 +58,15 @@ for (const agent of Object.keys(AGENTS)) {
 	for (const [path, target] of [
 		['/filament?page=1', '/filament'],
 		['/filament?polymer=PLA', '/filament/pla'],
-		['/filament?f.polymer=PLA', '/filament/pla'],
 		['/filament?color_family=black', '/filament?color=black']
 	]) {
 		const r = await get(path, agent)
 		check(`${path} → 308 ${target}`, r.status === 308 && r.location === target, `${r.status} ${r.location}`)
 	}
+	// A ticked filter equal to a landing stays on the listing (owner, 29.12.2026).
+	const matched = await get('/filament?f.polymer=PLA', agent)
+	check('/filament?f.polymer=PLA → 200, canonical /filament/pla, indexable', matched.status === 200 && matched.canonical === '/filament/pla' && !/noindex/.test(matched.robots ?? ''),
+		`${matched.status}, canonical ${matched.canonical}, robots ${matched.robots}`)
 	const filtered = await get('/filament?color=black', agent)
 	check('/filament?color=black → 200 noindex, follow, no canonical', filtered.status === 200 && /noindex/.test(filtered.robots ?? '') && /follow/.test(filtered.robots ?? '') && filtered.canonical === null,
 		`${filtered.status}, robots ${filtered.robots}, canonical ${filtered.canonical}`)
